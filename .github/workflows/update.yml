@@ -1,0 +1,37 @@
+name: Update Stable Nodes
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'   # 每6小时自动跑一次
+  workflow_dispatch:        # 允许手动触发
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # 允许推送文件
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install requests pyyaml
+
+      - name: Run collector
+        run: |
+          mkdir -p output
+          python collector.py
+
+      - name: Commit and push
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add output/
+          git commit -m "自动更新节点 $(date '+%Y-%m-%d %H:%M')" || echo "没有变化"
+          git push
