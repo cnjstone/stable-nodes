@@ -14,51 +14,45 @@ SOURCES = [
     "https://clashfree.cc/sub/v2ray.txt",
     "https://github.com/learnLi/free-nodes/releases/latest/download/list.txt",
     "https://raw.githubusercontent.com/snakem982/proxypool/main/source/v2ray-2.txt",
-    "https://gh-proxy.com/raw.githubusercontent.com/yy1588133/proxy-pool/main/v2ray.txt",
 ]
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-}
-
-MAX_NODES = 120
-TCP_TIMEOUT = 2.0
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+MAX_NODES = 80
+TCP_TIMEOUT = 1.8
 OUTPUT_V2RAY = "output/v2ray.txt"
 OUTPUT_CLASH = "output/clash.yaml"
 
 def fetch(url):
     try:
         r = requests.get(url, headers=HEADERS, timeout=10)
-        if r.status_code == 200 and len(r.content) > 50:
+        if r.status_code == 200 and len(r.content) > 40:
             return r.text
-    except Exception as e:
-        print(f"fetch fail: {e}")
+    except:
+        pass
     return ""
 
 def is_junk(text):
-    junk = ["剩余流量", "到期", "机场", "加群", "订阅", "免费试用", "过期", "流量不足"]
-    return any(k in text for k in junk)
+    return any(k in text for k in ["剩余流量", "到期", "机场", "加群", "订阅", "过期", "流量不足"])
 
-def get_fingerprint(node):
-    try:
-        if "://" not in node:
-            return hashlib.md5(node.encode()).hexdigest()
-        proto = node.split("://")[0].lower()
-        m = re.search(r'@([^:/?#]+):(\d+)', node) or re.search(r'//([^:/?#]+):(\d+)', node)
-        if m:
-            return f"{proto}|{m.group(1).lower()}|{m.group(2)}"
-    except:
-        pass
+def safe_name(name, idx):
+    # 强制清理名称，只留安全字符
+    name = re.sub(r'[^\w\u4e00-\u9fff\-]', '', str(name))[:20]
+    return f"{name or 'Node'}-{idx}"
+
+def get_fp(node):
+    m = re.search(r'@([^:/?#]+):(\d+)', node) or re.search(r'//([^:/?#]+):(\d+)', node)
+    if m:
+        return f"{node.split('://')[0]}|{m.group(1)}|{m.group(2)}"
     return hashlib.md5(node.encode()).hexdigest()
 
-def tcp_check(host, port):
+def tcp_ok(host, port):
     try:
         socket.create_connection((host, int(port)), timeout=TCP_TIMEOUT).close()
         return True
     except:
         return False
 
-def extract_nodes(text):
+def extract(text):
     nodes = set()
     for line in text.splitlines():
         line = line.strip()
@@ -74,198 +68,153 @@ def extract_nodes(text):
         pass
     return nodes
 
-def clean_dict(d):
-    """去掉值为 None 的键，防止 yaml 出问题"""
-    return {k: v for k, v in d.items() if v is not None}
-
-def parse_link(link):
+def parse(link, idx):
     try:
         if link.startswith("ss://"):
             rest = link[5:]
             name = "SS"
             if "#" in rest:
                 rest, name = rest.rsplit("#", 1)
-                name = urllib.parse.unquote(name)[:25]
             if "@" in rest:
-                user, hostport = rest.split("@", 1)
-                method, password = user.split(":", 1)
-                host, port = hostport.split(":")
+                user, hp = rest.split("@", 1)
+                method, pwd = user.split(":", 1)
+                host, port = hp.split(":")
             else:
-                decoded = base64.b64decode(rest + "==").decode()
-                parts = re.split(r'[:@]', decoded)
-                method, password, host, port = parts[0], parts[1], parts[2], parts[3]
-            return clean_dict({
-                "name": name,
+                d = base64.b64decode(rest + "==").decode()
+                method, pwd, host, port = re.split(r'[:@]', d)[:4]
+            return {
+                "name": safe_name(name, idx),
                 "type": "ss",
                 "server": host,
                 "port": int(port),
                 "cipher": method,
-                "password": password,
+                "password": pwd,
                 "udp": True
-            })
+            }
 
-        elif link.startswith("vmess://"):
+        if link.startswith("vmess://"):
             data = json.loads(base64.b64decode(link[8:] + "==").decode())
-            name = str(data.get("ps") or data.get("remark") or "VMess")[:30]
-            proxy = {
-                "name": name,
+            return {
+                "name": safe_name(data.get("ps") or "VMess", idx),
                 "type": "vmess",
-                "server": data.get("add"),
+                "server": data["add"],
                 "port": int(data.get("port", 443)),
-                "uuid": data.get("id"),
+                "uuid": data["id"],
                 "alterId": int(data.get("aid", 0)),
                 "cipher": data.get("scy") or "auto",
                 "network": data.get("net") or "tcp",
-                "tls": bool(data.get("tls") == "tls"),
+                "tls": data.get("tls") == "tls",
                 "udp": True
             }
-            if data.get("net") == "ws":
-                proxy["ws-opts"] = {
-                    "path": data.get("path") or "/",
-                    "headers": {"Host": data.get("host") or data.get("add") or ""}
-                }
-            return clean_dict(proxy)
 
-        elif link.startswith("vless://"):
-            parsed = urllib.parse.urlparse(link)
-            params = dict(urllib.parse.parse_qsl(parsed.query))
-            name = urllib.parse.unquote(parsed.fragment)[:30] if parsed.fragment else "VLESS"
+        if link.startswith("vless://"):
+            p = urllib.parse.urlparse(link)
+            q = dict(urllib.parse.parse_qsl(p.query))
             proxy = {
-                "name": name,
+                "name": safe_name(p.fragment or "VLESS", idx),
                 "type": "vless",
-                "server": parsed.hostname,
-                "port": int(parsed.port or 443),
-                "uuid": parsed.username,
-                "network": params.get("type") or "tcp",
-                "tls": params.get("security") in ("tls", "reality"),
+                "server": p.hostname,
+                "port": int(p.port or 443),
+                "uuid": p.username,
+                "network": q.get("type") or "tcp",
+                "tls": q.get("security") in ("tls", "reality"),
                 "udp": True,
-                "client-fingerprint": params.get("fp") or "chrome"
+                "client-fingerprint": q.get("fp") or "chrome"
             }
-            if params.get("flow"):
-                proxy["flow"] = params.get("flow")
-            if params.get("sni"):
-                proxy["servername"] = params.get("sni")
-            if params.get("type") == "ws":
-                proxy["ws-opts"] = {
-                    "path": params.get("path") or "/",
-                    "headers": {"Host": params.get("host") or parsed.hostname}
-                }
-            if params.get("security") == "reality":
-                proxy["reality-opts"] = {
-                    "public-key": params.get("pbk") or "",
-                    "short-id": params.get("sid") or ""
-                }
-            return clean_dict(proxy)
+            if q.get("sni"):
+                proxy["servername"] = q["sni"]
+            if q.get("flow"):
+                proxy["flow"] = q["flow"]
+            return proxy
 
-        elif link.startswith("trojan://"):
-            parsed = urllib.parse.urlparse(link)
-            params = dict(urllib.parse.parse_qsl(parsed.query))
-            name = urllib.parse.unquote(parsed.fragment)[:30] if parsed.fragment else "Trojan"
-            proxy = {
-                "name": name,
+        if link.startswith("trojan://"):
+            p = urllib.parse.urlparse(link)
+            q = dict(urllib.parse.parse_qsl(p.query))
+            return {
+                "name": safe_name(p.fragment or "Trojan", idx),
                 "type": "trojan",
-                "server": parsed.hostname,
-                "port": int(parsed.port or 443),
-                "password": parsed.username,
+                "server": p.hostname,
+                "port": int(p.port or 443),
+                "password": p.username,
                 "udp": True,
-                "sni": params.get("sni") or parsed.hostname
+                "sni": q.get("sni") or p.hostname
             }
-            if params.get("type") == "ws":
-                proxy["ws-opts"] = {
-                    "path": params.get("path") or "/",
-                    "headers": {"Host": params.get("host") or parsed.hostname}
-                }
-            return clean_dict(proxy)
 
-        elif link.startswith(("hysteria2://", "hy2://")):
-            parsed = urllib.parse.urlparse(link)
-            params = dict(urllib.parse.parse_qsl(parsed.query))
-            name = urllib.parse.unquote(parsed.fragment)[:30] if parsed.fragment else "Hy2"
-            return clean_dict({
-                "name": name,
+        if link.startswith(("hysteria2://", "hy2://")):
+            p = urllib.parse.urlparse(link)
+            q = dict(urllib.parse.parse_qsl(p.query))
+            return {
+                "name": safe_name(p.fragment or "Hy2", idx),
                 "type": "hysteria2",
-                "server": parsed.hostname,
-                "port": int(parsed.port or 443),
-                "password": parsed.username or "",
-                "sni": params.get("sni") or parsed.hostname,
+                "server": p.hostname,
+                "port": int(p.port or 443),
+                "password": p.username or "",
+                "sni": q.get("sni") or p.hostname,
                 "skip-cert-verify": True
-            })
-    except Exception as e:
-        print(f"parse error: {e}")
+            }
+    except:
+        return None
     return None
 
 def main():
-    print(f"开始收集 {datetime.now()}")
-    all_nodes = set()
+    print("开始收集", datetime.now())
+    raw = set()
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for c in ex.map(fetch, SOURCES):
+            if c:
+                raw.update(extract(c))
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        for content in ex.map(fetch, SOURCES):
-            if content:
-                all_nodes.update(extract_nodes(content))
+    print("原始:", len(raw))
+    uniq = {}
+    for n in raw:
+        fp = get_fp(n)
+        if fp not in uniq:
+            uniq[fp] = n
+    cands = list(uniq.values())
+    print("去重:", len(cands))
 
-    print(f"原始数量: {len(all_nodes)}")
-
-    # 去重
-    unique = {}
-    for n in all_nodes:
-        fp = get_fingerprint(n)
-        if fp not in unique:
-            unique[fp] = n
-    candidates = list(unique.values())
-    print(f"去重后: {len(candidates)}")
-
-    # 简单过滤 + 限制数量
-    final_links = []
-    for link in candidates:
-        host_port = re.search(r'@([^:/?#]+):(\d+)', link) or re.search(r'//([^:/?#]+):(\d+)', link)
-        if host_port and tcp_check(host_port.group(1), host_port.group(2)):
-            final_links.append(link)
-        if len(final_links) >= MAX_NODES:
+    links = []
+    for n in cands:
+        m = re.search(r'@([^:/?#]+):(\d+)', n) or re.search(r'//([^:/?#]+):(\d+)', n)
+        if m and tcp_ok(m.group(1), m.group(2)):
+            links.append(n)
+        if len(links) >= MAX_NODES:
             break
+    print("存活:", len(links))
 
-    print(f"存活节点: {len(final_links)}")
-
-    # 转 Clash
     proxies = []
-    for i, link in enumerate(final_links):
-        p = parse_link(link)
+    for i, link in enumerate(links, 1):
+        p = parse(link, i)
         if p:
-            p["name"] = f"{p.get('name', '节点')}-{i+1}"
             proxies.append(p)
 
-    print(f"成功转换: {len(proxies)}")
+    print("转换成功:", len(proxies))
 
-    # 写 V2Ray
-    if final_links:
+    if links:
         with open(OUTPUT_V2RAY, "w", encoding="utf-8") as f:
-            f.write(base64.b64encode("\n".join(final_links).encode()).decode())
+            f.write(base64.b64encode("\n".join(links).encode()).decode())
 
-    # 写 Clash
     config = {
         "proxies": proxies,
         "proxy-groups": [
             {
-                "name": "🚀 自动选择",
+                "name": "auto",
                 "type": "url-test",
                 "proxies": [p["name"] for p in proxies],
                 "url": "http://www.gstatic.com/generate_204",
                 "interval": 300
             },
             {
-                "name": "🎯 节点选择",
+                "name": "select",
                 "type": "select",
-                "proxies": ["🚀 自动选择"] + [p["name"] for p in proxies]
+                "proxies": ["auto"] + [p["name"] for p in proxies]
             }
         ],
-        "rules": [
-            "GEOIP,CN,DIRECT",
-            "MATCH,🚀 自动选择"
-        ]
+        "rules": ["MATCH,select"]
     }
 
     with open(OUTPUT_CLASH, "w", encoding="utf-8") as f:
-        f.write(f"# 更新时间 {datetime.now()}\n# 节点数 {len(proxies)}\n\n")
-        yaml.dump(config, f, allow_unicode=True, sort_keys=False)
+        yaml.dump(config, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
     print("完成")
 
